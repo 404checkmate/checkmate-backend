@@ -175,7 +175,7 @@ export class SupabaseJwtGuard implements CanActivate {
     const provider = this.extractProvider(payload as unknown as Record<string, unknown>);
 
     this.logger.log(
-      `${reqTag} 검증 OK via=${verifyPath} sub=${sub} provider=${provider ?? '(none)'} email=${email ?? '(none)'}`,
+      `${reqTag} 검증 OK via=${verifyPath} sub=${sub} provider=${provider ?? '(none)'} hasEmail=${email !== null}`,
     );
 
     // JIT 프로비저닝 — users + user_auth_providers 보장.

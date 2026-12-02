@@ -285,7 +285,7 @@ export class UsersService {
     });
 
     this.logger.log(
-      `JIT provisioned user id=${created.id} email=${email} provider=${provider}`,
+      `JIT provisioned user id=${created.id} provider=${provider} hasEmail=${Boolean(email)}`,
     );
     return created;
   }
