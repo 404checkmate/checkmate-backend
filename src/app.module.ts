@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 
 import configuration from './config/configuration';
 import { validateEnv } from './config/validation';
@@ -10,6 +10,7 @@ import { PrismaModule } from './infra/prisma/prisma.module';
 import { SupabaseModule } from './infra/supabase/supabase.module';
 
 import { SupabaseJwtGuard } from './common/guards/supabase-jwt.guard';
+import { ClientIpThrottlerGuard } from './common/guards/client-ip-throttler.guard';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 
 import { HealthModule } from './modules/health/health.module';
@@ -56,7 +57,7 @@ import { AffiliateLinksModule } from './modules/affiliate-links/affiliate-links.
   ],
   providers: [
     { provide: APP_GUARD, useClass: SupabaseJwtGuard },
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: ClientIpThrottlerGuard },
     { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },
   ],
 })

@@ -44,8 +44,12 @@ export class GuideArchivesController {
   }
 
   @Get('trips/:tripId/guide-archives')
-  list(@Param('tripId', ParseIntPipe) tripId: number) {
-    return this.archives.listByTrip(BigInt(tripId));
+  list(
+    @CurrentUser() user: AuthUser | undefined,
+    @Param('tripId', ParseIntPipe) tripId: number,
+  ) {
+    const userId = this.requireUserId(user);
+    return this.archives.listByTrip(BigInt(tripId), userId);
   }
 
   @Post('trips/:tripId/guide-archives')

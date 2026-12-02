@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { ModuleRef } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { IS_OPTIONAL_AUTH_KEY } from '../decorators/optional-auth.decorator';
 import type { AuthProviderName, AuthUser } from '../decorators/current-user.decorator';
 import { verifyHs256Jwt, verifyEs256Jwt, readJwtHeader, type SupabaseCompatiblePayload } from '../auth/jwt.util';
 import { UsersService } from '../../modules/users/users.service';
@@ -18,7 +19,7 @@ import { SupabaseService } from '../../infra/supabase/supabase.service';
  * Supabase Auth(그리고 백엔드가 발급한 Supabase 호환 JWT)를 검증하는 전역 Guard.
  *
  * 동작:
- *   1. `@Public()` 핸들러는 무조건 통과.
+ *   1. `@Public()` 핸들러는 무조건 통과. `@OptionalAuth()` 는 토큰이 있을 때만 검증하고, 실패해도 비로그인으로 통과.
  *   2. `Authorization: Bearer <token>` → HS256 검증 (`SUPABASE_JWT_SECRET`).
  *   3. HS256 실패(또는 secret 미설정) 시 Supabase admin `auth.getUser(token)` 로 폴백.
  *      └ 2024 말 이후 Supabase 신규 프로젝트는 비대칭 키(ES256/JWKS) 로 서명되는 경우가 많아
@@ -52,6 +53,32 @@ export class SupabaseJwtGuard implements CanActivate {
     ]);
     if (isPublic) return true;
 
+    const isOptionalAuth = this.reflector.getAllAndOverride<boolean>(IS_OPTIONAL_AUTH_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (!isOptionalAuth) return this.authenticate(context);
+
+    // `@OptionalAuth()`: 토큰이 있으면 검증해서 user 를 붙이고, 없거나 무효면 비로그인으로 통과.
+    const optReq = context.switchToHttp().getRequest<{
+      headers: Record<string, string | string[] | undefined>;
+      user?: AuthUser;
+    }>();
+    const authHeader = optReq.headers['authorization'];
+    const authValue = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    if (!authValue?.startsWith('Bearer ')) return true;
+    try {
+      return await this.authenticate(context);
+    } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        optReq.user = undefined;
+        return true;
+      }
+      throw err;
+    }
+  }
+
+  private async authenticate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<{
       method: string;
       originalUrl: string;

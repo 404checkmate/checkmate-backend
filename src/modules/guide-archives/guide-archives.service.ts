@@ -26,12 +26,9 @@ export class GuideArchivesService {
     private readonly tripAccess: TripAccessService,
   ) {}
 
-  async listByTrip(tripId: bigint) {
-    const trip = await this.prisma.trip.findFirst({
-      where: { id: tripId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!trip) throw new NotFoundException(`Trip ${tripId} not found`);
+  async listByTrip(tripId: bigint, userId: bigint) {
+    // 소유자/수락 멤버만 — 없는 trip 은 404, 권한 없으면 403 (findOne 과 같은 'view' 수준)
+    await this.tripAccess.assertTripAccess(tripId, userId, 'view');
 
     const archives = await this.prisma.guideArchive.findMany({
       where: { checklist: { tripId } },

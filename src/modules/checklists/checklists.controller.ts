@@ -107,7 +107,13 @@ export class ChecklistsController {
   @Post('generate/:tripId')
   @HttpCode(202)
   @Throttle({ default: { ttl: 60_000, limit: 5 } })
-  generate(@Param('tripId', ParseIntPipe) tripId: number) {
+  async generate(
+    @CurrentUser() user: AuthUser | undefined,
+    @Param('tripId', ParseIntPipe) tripId: number,
+  ) {
+    // 남의 trip 에 OpenAI 호출·항목 저장을 일으키지 못하도록 소유자/수락 멤버만 허용.
+    const userId = this.requireUserId(user);
+    await this.tripAccess.assertTripAccess(BigInt(tripId), userId);
     void this.checklists.generateForTripBackground(BigInt(tripId));
     return { status: 'generating' };
   }
@@ -121,7 +127,12 @@ export class ChecklistsController {
   @Get('generate/:tripId/status')
   @HttpCode(200)
   @Throttle({ default: { ttl: 60_000, limit: 30 } })
-  async getGenerateStatus(@Param('tripId', ParseIntPipe) tripId: number) {
+  async getGenerateStatus(
+    @CurrentUser() user: AuthUser | undefined,
+    @Param('tripId', ParseIntPipe) tripId: number,
+  ) {
+    const userId = this.requireUserId(user);
+    await this.tripAccess.assertTripAccess(BigInt(tripId), userId);
     const cached = await this.checklists.loadPersistedChecklistItems(BigInt(tripId));
     if (cached && cached.items.length > 0) {
       return { status: 'completed' };
