@@ -9,7 +9,6 @@ import {
   ParseIntPipe,
   Patch,
   Post,
-  Query,
   UnauthorizedException,
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
@@ -21,19 +20,14 @@ import { AuthUser, CurrentUser } from '../../common/decorators/current-user.deco
 export class TripsController {
   constructor(private readonly trips: TripsService) {}
 
+  /**
+   * 내 여행 목록. 사용자는 항상 토큰에서만 정한다.
+   * 프론트가 아직 `?userId=` 를 붙여 보내지만 무시한다 — 예전엔 토큰에 userId 가 없을 때
+   * 쿼리 값을 대신 써서, users 행이 없는 토큰(예: 이메일 가입)으로 남의 목록을 볼 수 있었다.
+   */
   @Get()
-  list(
-    @CurrentUser() user: AuthUser | undefined,
-    @Query('userId') rawUserId?: string,
-  ) {
-    // JWT 에서 userId 를 꺼내되, 레거시 호출(userId 쿼리) 도 허용.
-    const fromJwt = user?.userId ? Number(user.userId) : null;
-    const fromQuery = rawUserId ? Number(rawUserId) : null;
-    const resolved = fromJwt ?? fromQuery;
-    if (!resolved || Number.isNaN(resolved)) {
-      throw new BadRequestException('userId 를 확인할 수 없습니다. 로그인 상태를 확인하세요.');
-    }
-    return this.trips.listByUser(BigInt(resolved));
+  list(@CurrentUser() user: AuthUser | undefined) {
+    return this.trips.listByUser(this.requireUserId(user));
   }
 
   @Get(':id')

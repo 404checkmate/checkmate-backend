@@ -93,6 +93,8 @@ export class ChecklistsService {
   private readonly logger = new Logger(ChecklistsService.name);
   /** 동일 context hash 에 대한 진행 중인 생성 요청을 dedup — 캐시 스탬피드 방지 */
   private readonly inflightContextRequests = new Map<string, Promise<GeneratedChecklist>>();
+  /** 같은 trip 에 대해 진행 중인 생성 — 동시에 여러 번 불려도 OpenAI 호출·저장은 한 번만 */
+  private readonly inflightTripGenerations = new Map<string, Promise<GeneratedChecklist>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -350,8 +352,25 @@ export class ChecklistsService {
    *   2) 없으면 템플릿 + OpenAI 결과를 합쳐 DB 에 persist 후 반환.
    *
    * → 같은 `/trips/:id/search` 를 여러 번 방문해도 OpenAI 는 단 한 번만 호출된다.
+   *
+   * 동시에 들어온 요청은 진행 중인 생성 하나를 같이 기다린다. 예전엔 생성이 끝나기 전에
+   * 다시 불리면(새로고침·뒤로가기 등) 요청 수만큼 OpenAI 가 호출됐다.
    */
   async generateForTrip(tripId: bigint): Promise<GeneratedChecklist> {
+    const key = tripId.toString();
+    const inflight = this.inflightTripGenerations.get(key);
+    if (inflight) {
+      this.logger.log(`[generateForTrip] dedup hit trip=${tripId}`);
+      return inflight;
+    }
+    const promise = this.generateForTripOnce(tripId).finally(() => {
+      this.inflightTripGenerations.delete(key);
+    });
+    this.inflightTripGenerations.set(key, promise);
+    return promise;
+  }
+
+  private async generateForTripOnce(tripId: bigint): Promise<GeneratedChecklist> {
     const trip = await this.loadTripForContext(tripId);
 
     const cached = await this.loadPersistedChecklistItems(tripId);
@@ -628,6 +647,10 @@ export class ChecklistsService {
     generated: GeneratedChecklist,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      // 같은 trip 의 저장을 한 줄로 세운다 (서버가 여러 대여도). 뒤에 온 쪽은 앞쪽이 커밋한
+      // 항목을 보고 중복을 걸러낸다. 트랜잭션이 끝나면 잠금은 자동으로 풀린다.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${tripId})`;
+
       // Checklist 행 보장 — 없을 때만 생성.
       // upsert 로 원자적 create-or-reuse — 동시 요청 시 UNIQUE 제약 위반 방지.
       const generatedBy = this.inferGeneratedBy(generated);
