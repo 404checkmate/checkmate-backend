@@ -65,7 +65,7 @@ docker-compose up -d
 
 Every incoming request passes through globally-registered providers in `app.module.ts`:
 1. **SupabaseJwtGuard** — Validates `Authorization: Bearer <token>`. Tries HS256 → ES256/JWKS → Supabase admin API in order. Skipped on routes decorated with `@Public()`. Routes with `@OptionalAuth()` (e.g. `POST /analytics/events`) accept guests but attach `request.user` when a valid token is present.
-2. **ClientIpThrottlerGuard** — 60 requests per 60 seconds per client IP. Render sits behind Cloudflare, so the IP comes from `CF-Connecting-IP` (falls back to `req.ip`); `X-Forwarded-For` is ignored because Render appends to client-supplied values. On boot the first request logs `rate-limit tracker source=...`.
+2. **ClientIpThrottlerGuard** — 60 requests per 60 seconds per client IP. Render sits behind Cloudflare, so the IP comes from `CF-Connecting-IP` (falls back to `req.ip`); `X-Forwarded-For` is ignored because Render appends to client-supplied values. It logs `rate-limit tracker source=... path=...` the first time each source is seen. After boot the first line is always `source=req.ip path=/api/health` — Render's internal health check doesn't pass through Cloudflare, so that is expected; real traffic should then log `source=cf-connecting-ip`.
 3. **LoggingInterceptor** — Logs method, URL, and duration on every response.
 4. **ValidationPipe** (`app.setup.ts`, shared by `main.ts` and e2e) — Whitelist + forbidNonWhitelisted + transform + implicit conversion.
 5. **HttpExceptionFilter** (`app.setup.ts`) — All exceptions serialized as `{ success: false, error: { code, message, details }, path, timestamp }`.
