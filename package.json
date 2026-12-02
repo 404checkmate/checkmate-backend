@@ -15,13 +15,15 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
-    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
+    "test:e2e:prepare": "node test/prepare-db.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
     "prisma:seed": "ts-node prisma/seed.ts",
-    "llm:test": "ts-node scripts/test-llm.ts"
+    "llm:test": "ts-node scripts/test-llm.ts",
+    "lint:check": "eslint \"{src,test}/**/*.ts\" --max-warnings=0"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
