@@ -3,9 +3,11 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
-  ci:
+  check:
+    name: lint · build · unit test
     runs-on: ubuntu-latest
 
     steps:
@@ -20,11 +22,64 @@ jobs:
       - name: 의존성 설치
         run: npm ci
 
+      - name: Prisma Client 생성
+        run: npx prisma generate
+
+      - name: Lint
+        run: npm run lint:check
+
       - name: 빌드 검증
         run: npm run build
+
+      - name: 단위 테스트
+        run: npm test -- --ci
 
       - name: CORS_ORIGIN 환경변수 검증
         run: |
           if [ -z "${{ secrets.CORS_ORIGIN }}" ]; then
             echo "⚠️ CORS_ORIGIN 미설정 경고"
           fi
+
+  e2e:
+    name: e2e (실제 Postgres)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e
+          POSTGRES_DB: checkmate_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U e2e -d checkmate_e2e"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # 테스트 전용 DB. test/setup-env.ts 가 로컬 호스트가 아니면 실행을 거부한다.
+      E2E_DATABASE_URL: postgresql://e2e:e2e@localhost:5432/checkmate_e2e
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 설정
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 의존성 설치
+        run: npm ci
+
+      - name: Prisma Client 생성
+        run: npx prisma generate
+
+      - name: 테스트 DB 준비 (스키마 + 기준 데이터)
+        run: npm run test:e2e:prepare
+
+      - name: e2e 테스트
+        run: npm run test:e2e -- --ci

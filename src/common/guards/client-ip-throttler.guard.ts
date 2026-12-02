@@ -12,8 +12,8 @@ export class ClientIpThrottlerGuard extends ThrottlerGuard {
   private static readonly logger = new Logger('ClientIpThrottlerGuard');
   private static sourceLogged = false;
 
-  protected async getTracker(req: Record<string, any>): Promise<string> {
-    const { ip, source } = resolveClientIp(req);
+  protected async getTracker(req: Record<string, unknown>): Promise<string> {
+    const { ip, source } = resolveClientIp(req as Parameters<typeof resolveClientIp>[0]);
     if (!ClientIpThrottlerGuard.sourceLogged) {
       // 배포 직후 어느 헤더로 IP 를 잡는지 한 번만 남긴다 (IP 값 자체는 남기지 않음).
       ClientIpThrottlerGuard.sourceLogged = true;
