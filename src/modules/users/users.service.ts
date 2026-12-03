@@ -5,6 +5,25 @@ import { PrismaService } from '../../infra/prisma/prisma.service';
 import { SupabaseService } from '../../infra/supabase/supabase.service';
 import type { AuthProviderName } from '../../common/decorators/current-user.decorator';
 
+/**
+ * 인증 가드용 `(provider, sub) → userId` 캐시 (QA C2).
+ * 가드가 로그인 요청마다 user_auth_providers 를 조회하던 쿼리(운영에서 1회 ≈0.35초)를 건너뛴다.
+ * - 프로세스 메모리 — 인스턴스 1대(Render 무료) 기준. 여러 대로 늘리면 탈퇴 무효화가 다른 인스턴스엔
+ *   TTL(10분) 동안 안 닿는다.
+ * - 탈퇴(deleteMe) 시 바로 지운다. 안 그러면 같은 계정으로 재가입할 때 예전(익명화된) 사용자로 붙는다.
+ * - 모듈 레벨인 이유: e2e 가 테스트마다 테이블을 비울 때 `clearSocialLoginUserIdCache()` 로 같이 비우기 위해.
+ */
+const SOCIAL_LOGIN_CACHE_TTL_MS = 10 * 60_000;
+const SOCIAL_LOGIN_CACHE_MAX = 5_000;
+const socialLoginUserIdCache = new Map<string, { userId: bigint; expiresAt: number }>();
+/** 탈퇴 처리 중에 시작된 요청이 예전 userId 를 다시 캐시에 넣지 않게 막는 목록. */
+const deletedUserIds = new Set<bigint>();
+
+export function clearSocialLoginUserIdCache(): void {
+  socialLoginUserIdCache.clear();
+  deletedUserIds.clear();
+}
+
 export interface SocialLoginIdentity {
   provider: AuthProviderName;
   /** 제공자별 고유 식별자 (Supabase Auth 의 user `sub` UUID). */
@@ -73,6 +92,12 @@ export class UsersService {
         },
       }),
     ]);
+
+    // 인증 캐시에서 이 사용자 제거 — 재가입하면 새 계정으로 프로비저닝되어야 한다
+    deletedUserIds.add(userId);
+    for (const [key, entry] of socialLoginUserIdCache) {
+      if (entry.userId === userId) socialLoginUserIdCache.delete(key);
+    }
 
     // Supabase auth 계정 삭제 — 실패해도 DB 익명화는 완료된 상태라 경고만 남김
     if (supabaseId) {
@@ -207,6 +232,28 @@ export class UsersService {
 
   findByEmail(email: string) {
     return this.prisma.user.findFirst({ where: { email, deletedAt: null } });
+  }
+
+  /**
+   * 인증 가드용 — 소셜 로그인 identity 의 userId. 10분 캐시 후 없으면 `findOrCreateFromSocialLogin`.
+   * id 만 캐시하므로 닉네임 등 프로필이 바뀌어도 낡은 값이 남지 않는다.
+   */
+  async resolveUserIdFromSocialLogin(identity: SocialLoginIdentity): Promise<bigint> {
+    const key = `${identity.provider}:${identity.providerUserId}`;
+    const now = Date.now();
+    const hit = socialLoginUserIdCache.get(key);
+    if (hit && hit.expiresAt > now) return hit.userId;
+
+    const user = await this.findOrCreateFromSocialLogin(identity);
+    if (deletedUserIds.has(user.id)) return user.id;
+    socialLoginUserIdCache.delete(key);
+    if (socialLoginUserIdCache.size >= SOCIAL_LOGIN_CACHE_MAX) {
+      // Map 은 넣은 순서를 기억한다 — 가장 오래된 항목부터 버린다
+      const oldest = socialLoginUserIdCache.keys().next().value;
+      if (oldest !== undefined) socialLoginUserIdCache.delete(oldest);
+    }
+    socialLoginUserIdCache.set(key, { userId: user.id, expiresAt: now + SOCIAL_LOGIN_CACHE_TTL_MS });
+    return user.id;
   }
 
   /**

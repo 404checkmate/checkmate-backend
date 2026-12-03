@@ -52,6 +52,10 @@ export function configureApp(app: INestApplication): void {
     allowedHeaders: ['Authorization', 'Content-Type', 'Accept', 'X-Requested-With'],
     // 프론트가 절대 URL로 교차 출처 호출하므로, 파일 다운로드 파일명을 읽으려면 명시적 노출이 필요하다.
     exposedHeaders: ['Content-Disposition'],
+    // 사전 요청(preflight) 결과를 브라우저가 2시간 기억하게 한다(Chrome 상한이 2시간).
+    // 없으면 5초만 기억해서, 교차 출처 + Authorization 요청마다 OPTIONS 왕복(운영 ≈0.19초)이 하나씩 더 붙었다(QA C2).
+    // 브라우저는 주소별로 기억하므로 같은 주소를 다시 부를 때(폴링, 화면 재방문)에 효과가 있다.
+    maxAge: 7200,
   });
 
   app.useGlobalPipes(

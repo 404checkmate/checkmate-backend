@@ -2,6 +2,7 @@ import { api } from './app';
 import type { INestApplication } from '@nestjs/common';
 import type { PrismaService } from '../../src/infra/prisma/prisma.service';
 import { bearer, tokenFor } from './auth';
+import { clearSocialLoginUserIdCache } from '../../src/modules/users/users.service';
 
 /** seed 로 채우는 기준 데이터 테이블. 테스트 사이에 비우지 않는다. */
 const MASTER_TABLES = new Set([
@@ -16,6 +17,8 @@ const MASTER_TABLES = new Set([
 
 /** 사용자·여행·지표 등 테스트가 만든 데이터를 모두 지운다 (기준 데이터는 유지). */
 export async function resetDb(prisma: PrismaService): Promise<void> {
+  // 인증 가드의 userId 캐시도 비운다 — 안 그러면 다음 테스트가 지워진 사용자 id 로 인증된다
+  clearSocialLoginUserIdCache();
   const rows = await prisma.$queryRaw<Array<{ tablename: string }>>`
     SELECT tablename FROM pg_tables WHERE schemaname = 'public'
   `;

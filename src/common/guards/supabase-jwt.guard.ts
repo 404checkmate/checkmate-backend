@@ -183,14 +183,14 @@ export class SupabaseJwtGuard implements CanActivate {
     if (provider) {
       try {
         const users = await this.moduleRef.get(UsersService, { strict: false });
-        const user = await users.findOrCreateFromSocialLogin({
+        // 10분 캐시 — 요청마다 DB 조회하지 않는다 (UsersService 참고)
+        userId = await users.resolveUserIdFromSocialLogin({
           provider,
           providerUserId: sub,
           email,
           name: this.pickString(payload.user_metadata, ['name', 'full_name', 'nickname']),
           avatarUrl: this.pickString(payload.user_metadata, ['avatar_url', 'picture']),
         });
-        userId = user.id;
         this.logger.debug(`${reqTag} JIT 프로비저닝 OK userId=${userId}`);
       } catch (err) {
         this.logger.warn(
