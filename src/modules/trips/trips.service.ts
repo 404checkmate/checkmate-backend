@@ -53,10 +53,7 @@ export class TripsService {
   }
 
   async findOne(tripId: bigint, userId: bigint): Promise<TripDetail> {
-    const trip = await this.prisma.trip.findFirst({
-      where: { id: tripId, deletedAt: null },
-      include: tripDetailInclude,
-    });
+    const trip = await this.loadTripDetail(tripId);
     if (!trip) throw new NotFoundException(`Trip ${tripId} not found`);
     if (trip.userId !== userId) {
       // 멤버(공동 편집, 수락 완료)면 조회 허용
@@ -81,11 +78,15 @@ export class TripsService {
       throw new BadRequestException('userId 가 비어있습니다. 인증 상태를 확인하세요.');
     }
     const userId = BigInt(dto.userId);
-    const country = await this.resolveCountry(dto.countryCode);
-    const cityRows = await this.resolveCityInputs(dto.cities, country.id);
-    const companionRows = await this.resolveCompanionInputs(dto.companions ?? []);
-    const styleRows = await this.resolveStyleInputs(dto.travelStyles ?? []);
     this.assertFlightsConsistency(dto.bookingStatus, dto.flights ?? []);
+    // 서로 기다릴 필요 없는 기준 데이터 조회 4개를 동시에 (예전엔 차례로 4번 왕복)
+    const [country, cityRows, companionRows, styleRows] = await Promise.all([
+      this.resolveCountry(dto.countryCode),
+      this.resolveCityInputs(dto.cities),
+      this.resolveCompanionInputs(dto.companions ?? []),
+      this.resolveStyleInputs(dto.travelStyles ?? []),
+    ]);
+    this.warnCityCountryMismatch(cityRows, country.id);
 
     const created = await this.prisma.$transaction(async (tx) => {
       const trip = await tx.trip.create({
@@ -161,9 +162,8 @@ export class TripsService {
     }
 
     const country = dto.countryCode ? await this.resolveCountry(dto.countryCode) : null;
-    const cityRows = dto.cities
-      ? await this.resolveCityInputs(dto.cities, country?.id ?? existing.countryId)
-      : null;
+    const cityRows = dto.cities ? await this.resolveCityInputs(dto.cities) : null;
+    if (cityRows) this.warnCityCountryMismatch(cityRows, country?.id ?? existing.countryId);
     const companionRows = dto.companions ? await this.resolveCompanionInputs(dto.companions) : null;
     const styleRows = dto.travelStyles ? await this.resolveStyleInputs(dto.travelStyles) : null;
     if (dto.flights) {
@@ -281,6 +281,33 @@ export class TripsService {
   // =========================
   // helpers
   // =========================
+
+  /**
+   * tripDetailInclude 와 같은 모양을 관계별 동시 조회로 만든다.
+   * Prisma 는 include 를 관계마다 차례로 쿼리하는데(relationJoins 미사용, 이 include 는 10번),
+   * 운영은 쿼리 1번이 약 0.3초(Render 싱가포르 ↔ Supabase 도쿄)라 순서대로 기다리면 3초가 넘었다 (QA C2).
+   * 나눠서 동시에 보내면 가장 긴 줄(trip→country 등) 2번 왕복이면 끝난다.
+   */
+  private async loadTripDetail(tripId: bigint): Promise<TripDetail | null> {
+    const [trip, cities, flights, companions, travelStyles, checklist] = await Promise.all([
+      this.prisma.trip.findFirst({
+        where: { id: tripId, deletedAt: null },
+        include: { country: true },
+      }),
+      this.prisma.tripCity.findMany({
+        where: { tripId },
+        include: { city: true },
+        orderBy: { orderIndex: 'asc' },
+      }),
+      this.prisma.tripFlight.findMany({ where: { tripId } }),
+      this.prisma.tripCompanion.findMany({ where: { tripId }, include: { companionType: true } }),
+      this.prisma.tripTravelStyle.findMany({ where: { tripId }, include: { travelStyle: true } }),
+      this.prisma.checklist.findUnique({ where: { tripId } }),
+    ]);
+    if (!trip) return null;
+    return { ...trip, cities, flights, companions, travelStyles, checklist };
+  }
+
   private assertDateRange(start: string, end: string) {
     if (new Date(start).getTime() > new Date(end).getTime()) {
       throw new BadRequestException('tripStart 가 tripEnd 보다 이후일 수 없습니다.');
@@ -331,7 +358,7 @@ export class TripsService {
    *   - iata/cityId/customCityName 모두 비어있음
    *   - DB 조회 결과 없고 customCityName 도 없음
    */
-  private async resolveCityInputs(cities: TripCityInputDto[], expectedCountryId: bigint) {
+  private async resolveCityInputs(cities: TripCityInputDto[]) {
     if (!cities.length) return [];
 
     for (const c of cities) {
@@ -368,6 +395,9 @@ export class TripsService {
 
     const result: Array<{
       cityId: bigint | null;
+      /** 국가 불일치 경고용 */
+      cityCountryId: bigint | null;
+      cityNameEn: string | null;
       customCityName: string | null;
       orderIndex: number;
       visitStart: Date | null;
@@ -390,6 +420,8 @@ export class TripsService {
         }
         return {
           cityId: null,
+          cityCountryId: null,
+          cityNameEn: null,
           customCityName: name,
           orderIndex: c.orderIndex,
           visitStart: c.visitStart ? new Date(c.visitStart) : null,
@@ -398,13 +430,10 @@ export class TripsService {
         };
       }
 
-      if (row.countryId !== expectedCountryId) {
-        this.logger.warn(
-          `city ${row.id}(${row.nameEn}) 의 countryId 가 요청 국가와 다릅니다. 허용하되 경고만 기록합니다.`,
-        );
-      }
       return {
         cityId: row.id,
+        cityCountryId: row.countryId,
+        cityNameEn: row.nameEn,
         customCityName: null,
         orderIndex: c.orderIndex,
         visitStart: c.visitStart ? new Date(c.visitStart) : null,
@@ -418,6 +447,19 @@ export class TripsService {
       throw new BadRequestException('cities[*].orderIndex 는 서로 달라야 합니다.');
     }
     return result;
+  }
+
+  private warnCityCountryMismatch(
+    cityRows: Array<{ cityId: bigint | null; cityCountryId: bigint | null; cityNameEn: string | null }>,
+    expectedCountryId: bigint,
+  ) {
+    for (const c of cityRows) {
+      if (c.cityId != null && c.cityCountryId !== expectedCountryId) {
+        this.logger.warn(
+          `city ${c.cityId}(${c.cityNameEn}) 의 countryId 가 요청 국가와 다릅니다. 허용하되 경고만 기록합니다.`,
+        );
+      }
+    }
   }
 
   private async resolveCompanionInputs(items: TripCompanionInputDto[]) {
