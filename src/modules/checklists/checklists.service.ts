@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
+  ChecklistCategory,
   ChecklistGeneratedBy,
   ChecklistItemSource,
   LlmStatus,
@@ -326,8 +327,12 @@ export class ChecklistsService {
    *   - 행 있고 아이템 있음               → 200 + 전체 후보 풀 (isSelected 무관)
    */
   async listCandidatesForTrip(tripId: bigint): Promise<GeneratedChecklist> {
-    const trip = await this.loadTripForContext(tripId);
-    const cached = await this.loadPersistedChecklistItems(tripId);
+    // 셋은 서로 기다릴 필요가 없어 동시에 (예전엔 trip 8번 → 항목 3번 → 카테고리 1번을 차례로, QA C2)
+    const [trip, cached, categoryOrder] = await Promise.all([
+      this.loadTripForContext(tripId),
+      this.loadPersistedChecklistItems(tripId),
+      this.loadCategoryOrder(),
+    ]);
     if (!cached) {
       throw new NotFoundException(
         `Checklist for trip ${tripId} not found — 먼저 POST /checklists/generate/${tripId} 로 생성하세요.`,
@@ -338,6 +343,7 @@ export class ChecklistsService {
       tripId.toString(),
       cached.items,
       cached.generatedBy,
+      categoryOrder,
     );
   }
 
@@ -739,6 +745,7 @@ export class ChecklistsService {
     tripIdLabel: string,
     items: PersistedChecklistItem[],
     generatedBy: ChecklistGeneratedBy,
+    categoryOrder?: ChecklistCategory[],
   ): Promise<GeneratedChecklist> {
     const context = this.buildTripContext(trip);
 
@@ -768,7 +775,7 @@ export class ChecklistsService {
     const fromTemplate = normalized.filter((i) => i.source === 'template').length;
     const fromLlm = normalized.filter((i) => i.source === 'llm').length;
 
-    const sections = await this.groupIntoSections(normalized);
+    const sections = await this.groupIntoSections(normalized, categoryOrder);
 
     return {
       tripId: tripIdLabel,
@@ -789,10 +796,16 @@ export class ChecklistsService {
     void generatedBy;
   }
 
-  private async groupIntoSections(items: GeneratedChecklistItem[]) {
-    const categoryOrder = await this.prisma.checklistCategory.findMany({
-      orderBy: { sortOrder: 'asc' },
-    });
+  private loadCategoryOrder(): Promise<ChecklistCategory[]> {
+    return this.prisma.checklistCategory.findMany({ orderBy: { sortOrder: 'asc' } });
+  }
+
+  /** categoryOrder 를 미리 읽어 왔으면 넘겨서 쿼리 1번을 아낀다. */
+  private async groupIntoSections(
+    items: GeneratedChecklistItem[],
+    preloadedCategoryOrder?: ChecklistCategory[],
+  ) {
+    const categoryOrder = preloadedCategoryOrder ?? (await this.loadCategoryOrder());
     const sectionMap = new Map<
       string,
       { categoryCode: string; categoryLabel: string; items: GeneratedChecklistItem[] }
@@ -817,18 +830,26 @@ export class ChecklistsService {
   // PERSISTENCE HELPERS
   // =========================================================
 
+  /**
+   * include 한 번이면 Prisma 가 관계마다 차례로 8번 쿼리한다(relationJoins 미사용).
+   * 운영은 쿼리 1번이 약 0.3초라 관계별로 나눠 동시에 보낸다 — 가장 긴 줄 2번 왕복 (QA C2).
+   */
   private async loadTripForContext(tripId: bigint): Promise<TripWithRelations> {
-    const trip = await this.prisma.trip.findFirst({
-      where: { id: tripId, deletedAt: null },
-      include: {
-        country: true,
-        cities: { include: { city: true }, orderBy: { orderIndex: 'asc' } },
-        companions: { include: { companionType: true } },
-        travelStyles: { include: { travelStyle: true } },
-      },
-    });
+    const [trip, cities, companions, travelStyles] = await Promise.all([
+      this.prisma.trip.findFirst({
+        where: { id: tripId, deletedAt: null },
+        include: { country: true },
+      }),
+      this.prisma.tripCity.findMany({
+        where: { tripId },
+        include: { city: true },
+        orderBy: { orderIndex: 'asc' },
+      }),
+      this.prisma.tripCompanion.findMany({ where: { tripId }, include: { companionType: true } }),
+      this.prisma.tripTravelStyle.findMany({ where: { tripId }, include: { travelStyle: true } }),
+    ]);
     if (!trip) throw new NotFoundException(`Trip ${tripId} not found`);
-    return trip;
+    return { ...trip, cities, companions, travelStyles };
   }
 
   async loadPersistedChecklistItems(tripId: bigint): Promise<{
