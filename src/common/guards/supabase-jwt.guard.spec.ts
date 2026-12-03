@@ -29,7 +29,7 @@ function makeGuard(meta: { public?: boolean; optional?: boolean }) {
     getAllAndOverride: (key: string) =>
       key === IS_PUBLIC_KEY ? !!meta.public : key === IS_OPTIONAL_AUTH_KEY ? !!meta.optional : undefined,
   } as unknown as Reflector;
-  const users = { findOrCreateFromSocialLogin: jest.fn().mockResolvedValue({ id: 42n }) };
+  const users = { resolveUserIdFromSocialLogin: jest.fn().mockResolvedValue(42n) };
   const moduleRef = { get: jest.fn().mockResolvedValue(users) } as unknown as ModuleRef;
   // admin 폴백은 실패하도록 (SERVICE_ROLE_KEY 미설정 상황)
   const supabase = {
